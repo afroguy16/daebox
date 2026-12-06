@@ -1,7 +1,15 @@
-# Agent Inbox (`@agent.example.com`)
+# daebox
 
-Code-first per-agent email inbox service, registered CLI tool, and Cloudflare Email Worker.
+Self-hosted per-agent email inbox service and Cloudflare Email Worker. Receives inbound mail over an authenticated webhook, extracts OTP codes and HTTPS links, and gives each agent a scoped, read-only mailbox API alongside a minimal operator web UI. See [DEPLOY.md](DEPLOY.md) for deployment and configuration details.
 
-- `backend/`: FastAPI + SQLite WAL inbox service (`POST /api/ingest`, `GET /api/messages*`, Admin UI at `/`).
-- `tools/`: `TOOL_FIRST_POLICY.md`-compliant tool (`agent_inbox_tool.py` + `manifest.json`).
-- `worker/`: Cloudflare Email Worker (`postal-mime` + `wrangler.toml`) and Cloudflare API rule provisioner (`provision.py`).
+## 1. Contributions
+
+1.1 This repository is offered as it is. There is no support and no promise of replies.
+
+1.2 Issues are switched off, and pull requests from outside are not accepted. Fork it and adapt it to your own projects.
+
+1.3 To report a security problem, follow the steps on the security page, not an issue or a pull request.
+
+## 2. Licence
+
+Licensed under the MIT licence (see LICENSE).
