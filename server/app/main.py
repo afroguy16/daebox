@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import time
+import urllib.error
+import urllib.request
 from collections import defaultdict, deque
 from typing import Any, Dict, Optional
 
@@ -67,6 +70,30 @@ def _is_https_request(request: Request, app_env: str) -> bool:
         return True
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     return forwarded_proto == "https" or app_env in {"production", "prod"}
+
+
+def _sync_mailbox_provision(cfg: Settings, action: str, mailbox: str, address: str) -> None:
+    """Notify an optional external provisioning hook (e.g. host gateway) on mailbox create/revoke."""
+    if not cfg.provision_webhook_url:
+        return
+    headers = {"Content-Type": "application/json", "User-Agent": "Daebox/0.1"}
+    if cfg.provision_webhook_secret:
+        headers["X-Webhook-Secret"] = cfg.provision_webhook_secret
+        headers["X-Host-Secret"] = cfg.provision_webhook_secret
+    req = urllib.request.Request(
+        cfg.provision_webhook_url,
+        data=json.dumps({"action": action, "mailbox": mailbox, "address": address}).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if not 200 <= resp.status < 300:
+                raise HTTPException(status_code=502, detail=f"Mailbox provisioning hook failed ({resp.status})")
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Mailbox provisioning hook rejected ({exc.code})") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(status_code=502, detail="Mailbox provisioning hook unreachable") from exc
 
 
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
@@ -276,17 +303,21 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         mailbox = payload.mailbox.strip().lower()
         if not MAILBOX_RE.match(mailbox):
             raise HTTPException(status_code=400, detail="Invalid mailbox name")
+        address = f"{mailbox}@{cfg.allowed_domain}"
+        _sync_mailbox_provision(cfg, "provision", mailbox, address)
         display_name = payload.display_name.strip() or mailbox
         raw_token = generate_agent_token(mailbox)
         record = store.upsert_agent(mailbox=mailbox, display_name=display_name, token_hash=hash_token(raw_token))
-        return {**record, "token": raw_token, "address": f"{mailbox}@{cfg.allowed_domain}"}
+        return {**record, "token": raw_token, "address": address}
 
     @app.delete("/api/admin/agents/{mailbox}", dependencies=[Depends(require_admin)])
     def admin_revoke_agent(mailbox: str) -> Dict[str, Any]:
-        ok = store.revoke_agent(mailbox.strip().lower())
+        target = mailbox.strip().lower()
+        ok = store.revoke_agent(target)
         if not ok:
             raise HTTPException(status_code=404, detail="Active agent not found")
-        return {"status": "revoked", "mailbox": mailbox.strip().lower()}
+        _sync_mailbox_provision(cfg, "revoke", target, f"{target}@{cfg.allowed_domain}")
+        return {"status": "revoked", "mailbox": target}
 
     @app.get("/api/admin/messages", dependencies=[Depends(require_admin)])
     def admin_list_messages(

@@ -338,3 +338,68 @@ def test_health_session_logout_cookie_validation_filters_and_purge(
     assert purge_akpan.status_code == 200
     assert purge_akpan.json()["deleted"] == 2
     assert client.get("/api/messages", headers={"Authorization": f"Bearer {timi_tok}"}).json()["count"] == 1
+
+
+def test_mailbox_provision_webhook_create_revoke_and_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    calls: list[dict] = []
+    fail_next = False
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    def fake_urlopen(req, timeout=10):
+        if fail_next:
+            raise urllib.error.HTTPError(req.full_url, 500, "Err", hdrs=None, fp=io.BytesIO(b"fail"))  # type: ignore[arg-type]
+        calls.append({
+            "url": req.full_url,
+            "secret": req.get_header("X-webhook-secret"),
+            "host_secret": req.get_header("X-host-secret"),
+            "body": json.loads(req.data.decode("utf-8")),
+        })
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    settings = Settings(
+        app_env="test",
+        database_path=str(tmp_path / "hook_inbox.sqlite3"),
+        webhook_secret="test-webhook-secret",
+        admin_password="test-admin-password-123",
+        session_secret="test-session-secret-0123456789abcdef",
+        allowed_domain="agent.example.com",
+        provision_webhook_url="http://127.0.0.1:9090/agent-inbox/provision",
+        provision_webhook_secret="gw-secret",
+    )
+    client = TestClient(create_app(settings))
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+
+    # Provision failure blocks agent creation (502)
+    fail_next = True
+    bad = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "yolk"})
+    assert bad.status_code == 502
+    assert client.get("/api/admin/agents", headers=admin_hdr).json()["agents"] == []
+
+    # Create & revoke call provisioning hook
+    fail_next = False
+    ok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "yolk"})
+    assert ok.status_code == 200
+    assert calls[-1]["body"] == {"action": "provision", "mailbox": "yolk", "address": "yolk@agent.example.com"}
+    assert calls[-1]["secret"] == "gw-secret"
+    assert calls[-1]["host_secret"] == "gw-secret"
+
+    rev = client.delete("/api/admin/agents/yolk", headers=admin_hdr)
+    assert rev.status_code == 200
+    assert calls[-1]["body"] == {"action": "revoke", "mailbox": "yolk", "address": "yolk@agent.example.com"}
