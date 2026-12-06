@@ -4,14 +4,18 @@ Self-hosted per-agent email inbox service and Cloudflare Email Worker. Receives 
 
 ## CLI
 
-Install the zero-dependency `daebox` CLI:
+Install the zero-dependency `daebox` CLI (see [tools/README.md](tools/README.md) for all actions, flags, and environment variables):
 
 ```sh
 uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
 # or: pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
 ```
 
-Configure your endpoint and scoped mailbox token, then read or wait for messages:
+Or paste the agent skill URL into an agent prompt for automatic setup:
+
+`https://raw.githubusercontent.com/afroguy16/daebox/main/skills/daebox-cli/SKILL.md`
+
+Quick example:
 
 ```sh
 export DAEBOX_URL=https://your-daebox-host
