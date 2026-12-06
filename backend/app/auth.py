@@ -9,7 +9,7 @@ import secrets
 import time
 from typing import Optional
 
-SESSION_COOKIE_NAME = "agent_inbox_session"
+SESSION_COOKIE_NAME = "daebox_session"
 SESSION_TTL_SECONDS = 86400 * 7
 
 

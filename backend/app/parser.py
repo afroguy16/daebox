@@ -8,7 +8,11 @@ from email.utils import parseaddr
 from typing import List, Tuple
 
 MAILBOX_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
+OTP_RE = re.compile(r"(?<![\d-])(\d{4,8})(?![\d-])")
+OTP_CONTEXT_RE = re.compile(
+    r"\b(otp|code|pin|passcode|token|verif\w*|confirm\w*|security|2fa|mfa|auth\w*|login|sign[- ]?in|one[- ]?time)\b",
+    re.IGNORECASE,
+)
 URL_RE = re.compile(r"https://[^\s<>'\"`)\]]+")
 HREF_RE = re.compile(r"""href\s*=\s*(['"])(https://[^'"]+)\1""", re.IGNORECASE)
 STRIP_BLOCK_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
@@ -44,19 +48,45 @@ def html_to_text(html_body: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _is_likely_year(code: str) -> bool:
+    return len(code) == 4 and (code.startswith("19") or code.startswith("20"))
+
+
 def extract_otps(subject: str, text_body: str, html_body: str) -> List[str]:
-    """Return unique 4-8 digit numeric codes found in subject, text, or HTML body, preserving order."""
-    parts = [part for part in (subject, text_body) if part]
+    """
+    Return unique 4-8 digit numeric OTPs found in subject, text, or HTML body.
+    Prioritizes codes in the subject or near verification keywords, and ignores
+    URLs, hyphenated numbers (dates/phones), and likely years.
+    """
+    body_parts = [part for part in (text_body,) if part]
     if html_body:
-        parts.append(html_to_text(html_body))
-    combined = "\n".join(parts)
-    seen = set()
-    out: List[str] = []
-    for match in OTP_RE.findall(combined):
-        if match not in seen:
-            seen.add(match)
-            out.append(match)
-    return out[:10]
+        body_parts.append(html_to_text(html_body))
+
+    contextual: List[str] = []
+    fallback: List[str] = []
+    seen_ctx = set()
+    seen_fb = set()
+
+    segments = [(True, URL_RE.sub(" ", subject or "")), (False, URL_RE.sub(" ", "\n".join(body_parts)))]
+    for is_subject, text in segments:
+        if not text:
+            continue
+        for match in OTP_RE.finditer(text):
+            code = match.group(1)
+            if _is_likely_year(code):
+                continue
+            start = max(0, match.start() - 50)
+            end = min(len(text), match.end() + 50)
+            window = text[start:end]
+            if is_subject or OTP_CONTEXT_RE.search(window):
+                if code not in seen_ctx:
+                    seen_ctx.add(code)
+                    contextual.append(code)
+            elif code not in seen_fb:
+                seen_fb.add(code)
+                fallback.append(code)
+
+    return (contextual or fallback)[:10]
 
 
 def extract_links(text_body: str, html_body: str) -> List[str]:

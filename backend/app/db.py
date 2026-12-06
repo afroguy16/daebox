@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class InboxStore:
@@ -22,12 +22,12 @@ class InboxStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS agents (
@@ -53,15 +53,22 @@ class InboxStore:
                     otps_json TEXT NOT NULL,
                     links_json TEXT NOT NULL,
                     received_at REAL NOT NULL,
-                    consumed_at REAL
+                    consumed_at REAL,
+                    external_id TEXT
                 )
                 """
             )
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
             if "consumed_at" not in cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN consumed_at REAL")
+            if "external_id" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN external_id TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_mailbox_time ON messages (mailbox, received_at DESC, id DESC)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_mailbox_external_id "
+                "ON messages (mailbox, external_id) WHERE external_id IS NOT NULL"
             )
             conn.execute(
                 """
@@ -137,29 +144,49 @@ class InboxStore:
         html_body: str,
         otps: List[str],
         links: List[str],
-    ) -> int:
+        external_id: Optional[str] = None,
+    ) -> Tuple[int, bool]:
+        """Insert a message, returning ``(message_id, created)`` (idempotent on ``(mailbox, external_id)``)."""
         now = time.time()
         with self._connect() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO messages (
-                    mailbox, delivered_to, sender, subject, text_body, html_body, otps_json, links_json, received_at
+            if external_id:
+                existing = conn.execute(
+                    "SELECT id FROM messages WHERE mailbox = ? AND external_id = ?",
+                    (mailbox, external_id),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"]), False
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO messages (
+                        mailbox, delivered_to, sender, subject, text_body, html_body, otps_json, links_json, received_at, external_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        mailbox,
+                        delivered_to,
+                        sender,
+                        subject,
+                        text_body,
+                        html_body,
+                        json.dumps(otps),
+                        json.dumps(links),
+                        now,
+                        external_id,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    mailbox,
-                    delivered_to,
-                    sender,
-                    subject,
-                    text_body,
-                    html_body,
-                    json.dumps(otps),
-                    json.dumps(links),
-                    now,
-                ),
-            )
-            return int(cur.lastrowid)
+                return int(cur.lastrowid), True
+            except sqlite3.IntegrityError:
+                if external_id:
+                    existing = conn.execute(
+                        "SELECT id FROM messages WHERE mailbox = ? AND external_id = ?",
+                        (mailbox, external_id),
+                    ).fetchone()
+                    if existing:
+                        return int(existing["id"]), False
+                raise
 
     @staticmethod
     def _row_to_message(row: sqlite3.Row) -> Dict[str, Any]:

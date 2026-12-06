@@ -12,6 +12,7 @@ export default {
       subject: parsed.subject || message.headers.get("subject") || "",
       text_body: parsed.text || "",
       html_body: parsed.html || "",
+      message_id: parsed.messageId || message.headers.get("message-id") || "",
     };
 
     const resp = await fetch(env.INBOX_WEBHOOK_URL, {

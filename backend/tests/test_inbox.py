@@ -1,12 +1,15 @@
-"""Unit and API tests for Agent Inbox."""
+"""Unit and API tests for Daebox."""
 
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.auth import SESSION_COOKIE_NAME, sign_admin_cookie
 from app.config import Settings
 from app.main import create_app
 
@@ -198,3 +201,140 @@ def test_sender_filter_and_login_rate_limit(tmp_path: Path) -> None:
     for _ in range(5):
         assert client.post("/api/admin/login", json={"password": "wrong"}).status_code == 401
     assert client.post("/api/admin/login", json={"password": "wrong"}).status_code == 429
+
+
+def test_webhook_idempotency_proxy_rate_limit_secure_cookie_and_otp_filtering(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+    akpan_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "akpan"}).json()["token"]
+    timi_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "timi"}).json()["token"]
+
+    # 1. Webhook idempotency: same message_id to same mailbox deduplicates; different mailbox still stores
+    payload = {
+        "recipient": "akpan@agent.example.com",
+        "sender": "noreply@example.com",
+        "subject": "Sign in",
+        "text_body": "Copyright 2026. Date 2026-12-06. Your verification code is 739104. Ref https://example.com/u/99887766",
+        "message_id": "<msg-123@example.com>",
+    }
+    first = client.post("/api/ingest", headers={"X-Webhook-Secret": "test-webhook-secret"}, json=payload)
+    assert first.status_code == 200
+    assert first.json()["status"] == "stored"
+
+    dup = client.post("/api/ingest", headers={"X-Webhook-Secret": "test-webhook-secret"}, json=payload)
+    assert dup.status_code == 200
+    assert dup.json()["status"] == "duplicate"
+    assert dup.json()["id"] == first.json()["id"]
+
+    other = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={**payload, "recipient": "timi@agent.example.com"},
+    )
+    assert other.status_code == 200
+    assert other.json()["status"] == "stored"
+    assert other.json()["id"] != first.json()["id"]
+
+    assert client.get("/api/messages", headers={"Authorization": f"Bearer {akpan_tok}"}).json()["count"] == 1
+    assert client.get("/api/messages", headers={"Authorization": f"Bearer {timi_tok}"}).json()["count"] == 1
+
+    # 2. Smart OTP extraction: ignores 2026, 2026-12-06, and URL digits; keeps 739104
+    msg = client.get("/api/messages/latest", headers={"Authorization": f"Bearer {akpan_tok}"}).json()["message"]
+    assert msg["otps"] == ["739104"]
+
+    # 3. Proxy-aware rate limit & Secure cookie over X-Forwarded-Proto: https
+    for _ in range(5):
+        r = client.post("/api/admin/login", headers={"X-Forwarded-For": "1.2.3.4"}, json={"password": "wrong"})
+        assert r.status_code == 401
+    assert client.post("/api/admin/login", headers={"X-Forwarded-For": "1.2.3.4"}, json={"password": "wrong"}).status_code == 429
+
+    ok = client.post(
+        "/api/admin/login",
+        headers={"X-Forwarded-For": "5.6.7.8", "X-Forwarded-Proto": "https"},
+        json={"password": "test-admin-password-123"},
+    )
+    assert ok.status_code == 200
+    set_cookie = ok.headers.get("set-cookie", "")
+    assert "daebox_session=" in set_cookie
+    assert "Secure" in set_cookie
+
+    # 4. Unified Daebox branding
+    assert "Daebox" in client.get("/login").text
+
+
+def test_health_session_logout_cookie_validation_filters_and_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Settings.from_env() validation
+    for var in ("INBOX_WEBHOOK_SECRET", "INBOX_ADMIN_PASSWORD", "INBOX_SESSION_SECRET"):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(RuntimeError):
+        Settings.from_env()
+
+    monkeypatch.setenv("INBOX_WEBHOOK_SECRET", "wh-sec")
+    monkeypatch.setenv("INBOX_ADMIN_PASSWORD", "pw-sec")
+    monkeypatch.setenv("INBOX_SESSION_SECRET", "sess-sec")
+    cfg = Settings.from_env()
+    assert cfg.webhook_secret == "wh-sec"
+
+    client = _make_client(tmp_path)
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+
+    # /health
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "domain": "agent.example.com"}
+
+    # Tampered and expired cookies are rejected
+    client.cookies.set(SESSION_COOKIE_NAME, "tampered.cookie")
+    assert client.get("/api/admin/session").status_code == 401
+    expired = sign_admin_cookie("test-session-secret-0123456789abcdef", expires_at=1)
+    client.cookies.set(SESSION_COOKIE_NAME, expired)
+    assert client.get("/api/admin/session").status_code == 401
+    client.cookies.clear()
+
+    # Login -> session -> logout
+    assert client.post("/api/admin/login", json={"password": "test-admin-password-123"}).status_code == 200
+    assert client.get("/api/admin/session").json() == {"authenticated": True}
+    assert client.post("/api/admin/logout").json() == {"authenticated": False}
+    assert client.get("/api/admin/session").status_code == 401
+
+    # Query filters: alias, q, since, limit
+    akpan_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "akpan"}).json()["token"]
+    timi_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "timi"}).json()["token"]
+    akpan_hdr = {"Authorization": f"Bearer {akpan_tok}"}
+    wh_hdr = {"X-Webhook-Secret": "test-webhook-secret"}
+
+    t0 = time.time() - 10
+    client.post(
+        "/api/ingest",
+        headers=wh_hdr,
+        json={"recipient": "akpan+gh@agent.example.com", "sender": "a@gh.com", "subject": "GitHub alert"},
+    )
+    t_mid = time.time()
+    time.sleep(0.02)
+    client.post(
+        "/api/ingest",
+        headers=wh_hdr,
+        json={"recipient": "akpan+aws@agent.example.com", "sender": "b@aws.com", "subject": "AWS billing"},
+    )
+    client.post(
+        "/api/ingest",
+        headers=wh_hdr,
+        json={"recipient": "timi@agent.example.com", "sender": "c@other.com", "subject": "Timi note"},
+    )
+
+    assert client.get("/api/messages", params={"alias": "akpan+gh@agent.example.com"}, headers=akpan_hdr).json()["count"] == 1
+    assert client.get("/api/messages?q=billing", headers=akpan_hdr).json()["count"] == 1
+    assert client.get(f"/api/messages?since={t_mid}", headers=akpan_hdr).json()["count"] == 1
+    assert client.get(f"/api/messages?since={t0}&limit=1", headers=akpan_hdr).json()["count"] == 1
+
+    # Purge akpan only with older_than_days=0; timi's message remains
+    purge_akpan = client.post(
+        "/api/admin/messages/purge",
+        headers=admin_hdr,
+        json={"older_than_days": 0, "mailbox": "akpan"},
+    )
+    assert purge_akpan.status_code == 200
+    assert purge_akpan.json()["deleted"] == 2
+    assert client.get("/api/messages", headers={"Authorization": f"Bearer {timi_tok}"}).json()["count"] == 1

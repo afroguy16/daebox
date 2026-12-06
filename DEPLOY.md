@@ -1,4 +1,4 @@
-# Agent Inbox Deployment Handoff
+# Daebox Deployment Handoff
 
 `agent-inbox` provides isolated per-agent email inboxes for `@agent.example.com` (with `+` alias support, OTP/link extraction, and an Admin UI).
 

@@ -1,1 +1,1 @@
-"""Agent Inbox FastAPI package."""
+"""Daebox FastAPI package."""

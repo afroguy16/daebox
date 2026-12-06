@@ -63,7 +63,7 @@ def main() -> int:
             skipped.append(addr)
             continue
         payload = {
-            "name": f"Agent Inbox: {box}",
+            "name": f"Daebox: {box}",
             "enabled": True,
             "matchers": [{"type": "literal", "field": "to", "value": addr}],
             "actions": [{"type": "worker", "value": [worker_name]}],

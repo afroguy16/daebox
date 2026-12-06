@@ -1,4 +1,4 @@
-"""Dedicated multi-route HTML pages for Agent Inbox."""
+"""Dedicated multi-route HTML pages for Daebox."""
 
 from __future__ import annotations
 
@@ -89,12 +89,12 @@ def _shell(title: str, active_nav: str, allowed_domain: str, body: str, script: 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)} · Agent Inbox</title>
+<title>{html.escape(title)} · Daebox</title>
 <style>{_BASE_CSS}</style>
 </head>
 <body>
 <header>
-  <a href="/" class="brand">Agent Inbox <span>@{dom}</span></a>
+  <a href="/" class="brand">Daebox <span>@{dom}</span></a>
   {nav_html}
 </header>
 {body}
@@ -114,7 +114,7 @@ def render_login_html(allowed_domain: str) -> str:
     <div style="max-width:380px;margin:70px auto;padding:0 16px;">
       <div class="card">
         <h1>Sign in</h1>
-        <p class="sub">Enter your admin password to open Agent Inbox.</p>
+        <p class="sub">Enter your admin password to open Daebox.</p>
         <form onsubmit="login(event)">
           <input id="pw" type="password" placeholder="Admin password" style="width:100%;margin-bottom:10px;" required autofocus>
           <button type="submit" style="width:100%;">Sign in</button>
@@ -369,7 +369,7 @@ def render_audit_html(allowed_domain: str) -> str:
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>
             <h1 style="margin-bottom:4px;">Delivery Log</h1>
-            <p class="sub" style="margin:0;">Recent incoming emails accepted or rejected by Agent Inbox.</p>
+            <p class="sub" style="margin:0;">Recent incoming emails accepted or rejected by Daebox.</p>
           </div>
           <div style="display:flex;gap:8px;">
             <button class="secondary sm" onclick="loadEvents()">Refresh</button>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Registered Tool-First client for Agent Inbox.
+Registered Tool-First client for Daebox.
 Encapsulates the agent's scoped token (from AGENT_INBOX_TOKEN or AGENT_INBOX_TOKEN_FILE)
 and outputs deterministic JSON stdout.
 """

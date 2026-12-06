@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    """Runtime settings for Agent Inbox."""
+    """Runtime settings for Daebox."""
 
     app_env: str
     database_path: str

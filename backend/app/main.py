@@ -1,4 +1,4 @@
-"""FastAPI application for Agent Inbox."""
+"""FastAPI application for Daebox."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ class IngestPayload(BaseModel):
     subject: str = Field(default="", max_length=1000)
     text_body: str = Field(default="", max_length=500_000)
     html_body: str = Field(default="", max_length=1_000_000)
+    message_id: str = Field(default="", max_length=512)
 
 
 class AgentCreatePayload(BaseModel):
@@ -47,10 +48,31 @@ class PurgePayload(BaseModel):
     mailbox: Optional[str] = Field(default=None, max_length=64)
 
 
+_MAX_TRACKED_LOGIN_IPS = 1024
+_LOGIN_WINDOW_SECONDS = 60.0
+
+
+def _client_ip(request: Request) -> str:
+    """Resolve the caller IP, honoring standard reverse-proxy headers."""
+    for header in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        raw = request.headers.get(header, "").strip()
+        if raw:
+            return raw.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _is_https_request(request: Request, app_env: str) -> bool:
+    """Return True when the request arrived over HTTPS or runs in production."""
+    if request.url.scheme == "https":
+        return True
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return forwarded_proto == "https" or app_env in {"production", "prod"}
+
+
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
     cfg = settings or Settings.from_env()
     store = InboxStore(cfg.database_path)
-    app = FastAPI(title="Agent Inbox", version="0.1.0")
+    app = FastAPI(title="Daebox", version="0.1.0")
     login_failures: Dict[str, deque[float]] = defaultdict(deque)
 
     def require_webhook(x_webhook_secret: str = Header(default="")) -> None:
@@ -125,7 +147,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         effective_text = payload.text_body if payload.text_body.strip() else html_to_text(payload.html_body)
         otps = extract_otps(payload.subject, effective_text, payload.html_body)
         links = extract_links(effective_text, payload.html_body)
-        msg_id = store.insert_message(
+        external_id = payload.message_id.strip() or None
+        msg_id, created = store.insert_message(
             mailbox=mailbox,
             delivered_to=delivered_to,
             sender=payload.sender.strip(),
@@ -134,15 +157,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             html_body=payload.html_body,
             otps=otps,
             links=links,
+            external_id=external_id,
         )
+        status = "stored" if created else "duplicate"
         store.record_ingest_event(
             recipient=delivered_to,
             sender=payload.sender.strip(),
             subject=payload.subject.strip(),
-            status="stored",
+            status=status,
             detail=f"mailbox={mailbox} id={msg_id}",
         )
-        return {"status": "stored", "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
+        return {"status": status, "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
 
     @app.get("/api/messages")
     def list_agent_messages(
@@ -203,23 +228,31 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/admin/login")
     def admin_login(payload: AdminLoginPayload, request: Request, response: Response) -> Dict[str, Any]:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _client_ip(request)
         now = time.monotonic()
+        if len(login_failures) > _MAX_TRACKED_LOGIN_IPS:
+            stale = [ip for ip, dq in login_failures.items() if not dq or now - dq[-1] > _LOGIN_WINDOW_SECONDS]
+            for ip in stale:
+                login_failures.pop(ip, None)
+            while len(login_failures) > _MAX_TRACKED_LOGIN_IPS:
+                oldest_ip = min(login_failures, key=lambda ip: login_failures[ip][-1] if login_failures[ip] else 0.0)
+                login_failures.pop(oldest_ip, None)
+
         attempts = login_failures[client_ip]
-        while attempts and now - attempts[0] > 60.0:
+        while attempts and now - attempts[0] > _LOGIN_WINDOW_SECONDS:
             attempts.popleft()
         if len(attempts) >= 5:
             raise HTTPException(status_code=429, detail="Too many login attempts; try again in 1 minute")
         if not secrets.compare_digest(payload.password, cfg.admin_password):
             attempts.append(now)
             raise HTTPException(status_code=401, detail="Invalid password")
-        attempts.clear()
+        login_failures.pop(client_ip, None)
         cookie_val = sign_admin_cookie(cfg.session_secret)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=cookie_val,
             httponly=True,
-            secure=(cfg.app_env == "production"),
+            secure=_is_https_request(request, cfg.app_env),
             samesite="lax",
             max_age=86400 * 7,
         )
