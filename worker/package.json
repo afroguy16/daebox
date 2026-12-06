@@ -1,0 +1,11 @@
+{
+  "name": "agent-inbox-worker",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "postal-mime": "^2.4.1"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}

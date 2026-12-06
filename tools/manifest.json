@@ -1,0 +1,61 @@
+{
+  "version": "1.0",
+  "tools": [
+    {
+      "name": "list_inbox_messages",
+      "description": "List recent emails in the calling agent's @agent.example.com inbox",
+      "entrypoint": "agent_inbox_tool.py",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "alias": { "type": "string", "description": "Optional full plus-alias email filter" },
+          "query": { "type": "string", "description": "Optional subject/sender/body search text" },
+          "limit": { "type": "integer", "description": "Max messages to return (1-100)" },
+          "unread_only": { "type": "boolean", "description": "Only return unconsumed messages" }
+        }
+      }
+    },
+    {
+      "name": "get_latest_inbox_message",
+      "description": "Fetch the newest email (including extracted OTPs and links) for the calling agent",
+      "entrypoint": "agent_inbox_tool.py",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "alias": { "type": "string", "description": "Optional full plus-alias email filter" },
+          "query": { "type": "string", "description": "Optional subject/sender/body search text" },
+          "unread_only": { "type": "boolean", "description": "Only match unconsumed messages" },
+          "consume": { "type": "boolean", "description": "Mark the fetched message as consumed" }
+        }
+      }
+    },
+    {
+      "name": "wait_for_inbox_message",
+      "description": "Poll until a matching verification email or OTP arrives for the calling agent",
+      "entrypoint": "agent_inbox_tool.py",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "alias": { "type": "string", "description": "Optional full plus-alias email filter" },
+          "query": { "type": "string", "description": "Optional subject/sender/body search text" },
+          "since": { "type": "number", "description": "Optional Unix timestamp; only match newer emails" },
+          "unread_only": { "type": "boolean", "description": "Only match unconsumed messages" },
+          "consume": { "type": "boolean", "description": "Mark the matched message as consumed" },
+          "timeout": { "type": "integer", "description": "Max seconds to wait (default 60)" }
+        }
+      }
+    },
+    {
+      "name": "consume_inbox_message",
+      "description": "Mark a specific message ID as consumed/read so it is not reused on retries",
+      "entrypoint": "agent_inbox_tool.py",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "description": "Message ID to mark as consumed" }
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

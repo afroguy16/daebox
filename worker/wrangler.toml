@@ -1,0 +1,9 @@
+name = "agent-inbox-router"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[vars]
+INBOX_WEBHOOK_URL = "https://inbox.example.com/api/ingest"
+# Optional: set MASTER_FORWARD_EMAIL via wrangler secret or vars if you also want a copy forwarded.
+# Required secret (deploy with `npx wrangler secret put INBOX_WEBHOOK_SECRET`):
+# INBOX_WEBHOOK_SECRET

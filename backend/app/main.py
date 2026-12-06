@@ -1,0 +1,301 @@
+"""FastAPI application for Agent Inbox."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from typing import Any, Dict, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field
+
+from .auth import (
+    SESSION_COOKIE_NAME,
+    generate_agent_token,
+    hash_token,
+    sign_admin_cookie,
+    verify_admin_cookie,
+)
+from .config import Settings
+from .db import InboxStore
+from .parser import MAILBOX_RE, extract_links, extract_otps, html_to_text, normalize_recipient
+from .ui import render_agents_html, render_audit_html, render_inbox_html, render_login_html
+
+
+class IngestPayload(BaseModel):
+    recipient: str = Field(..., min_length=3, max_length=320)
+    sender: str = Field(..., min_length=1, max_length=320)
+    subject: str = Field(default="", max_length=1000)
+    text_body: str = Field(default="", max_length=500_000)
+    html_body: str = Field(default="", max_length=1_000_000)
+
+
+class AgentCreatePayload(BaseModel):
+    mailbox: str = Field(..., min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=120)
+
+
+class AdminLoginPayload(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class PurgePayload(BaseModel):
+    older_than_days: int = Field(default=30, ge=0, le=3650)
+    mailbox: Optional[str] = Field(default=None, max_length=64)
+
+
+def create_app(settings: Optional[Settings] = None) -> FastAPI:
+    cfg = settings or Settings.from_env()
+    store = InboxStore(cfg.database_path)
+    app = FastAPI(title="Agent Inbox", version="0.1.0")
+    login_failures: Dict[str, deque[float]] = defaultdict(deque)
+
+    def require_webhook(x_webhook_secret: str = Header(default="")) -> None:
+        if not secrets.compare_digest(x_webhook_secret, cfg.webhook_secret):
+            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+
+    def require_agent(authorization: str = Header(default="")) -> Dict[str, Any]:
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail="Missing Bearer token")
+        raw_token = authorization[7:].strip()
+        if not raw_token:
+            raise HTTPException(status_code=401, detail="Empty Bearer token")
+        agent = store.get_agent_by_token_hash(hash_token(raw_token))
+        if not agent:
+            raise HTTPException(status_code=401, detail="Invalid or revoked agent token")
+        return agent
+
+    def require_admin(request: Request, x_admin_token: str = Header(default="")) -> None:
+        if x_admin_token and secrets.compare_digest(x_admin_token, cfg.admin_password):
+            return
+        cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+        if verify_admin_cookie(cookie, cfg.session_secret):
+            return
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+
+    def is_admin_authenticated(request: Request) -> bool:
+        cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+        return bool(cookie and verify_admin_cookie(cookie, cfg.session_secret))
+
+    @app.get("/health")
+    def health() -> Dict[str, str]:
+        return {"status": "ok", "domain": cfg.allowed_domain}
+
+    @app.get("/login", response_model=None)
+    def login_page(request: Request) -> Response:
+        if is_admin_authenticated(request):
+            return RedirectResponse(url="/", status_code=302)
+        return HTMLResponse(render_login_html(cfg.allowed_domain))
+
+    @app.get("/", response_model=None)
+    def index(request: Request) -> Response:
+        if not is_admin_authenticated(request):
+            return RedirectResponse(url="/login", status_code=302)
+        return HTMLResponse(render_inbox_html(cfg.allowed_domain))
+
+    @app.get("/agents", response_model=None)
+    def agents_page(request: Request) -> Response:
+        if not is_admin_authenticated(request):
+            return RedirectResponse(url="/login", status_code=302)
+        return HTMLResponse(render_agents_html(cfg.allowed_domain))
+
+    @app.get("/audit", response_model=None)
+    def audit_page(request: Request) -> Response:
+        if not is_admin_authenticated(request):
+            return RedirectResponse(url="/login", status_code=302)
+        return HTMLResponse(render_audit_html(cfg.allowed_domain))
+
+    @app.post("/api/ingest", dependencies=[Depends(require_webhook)])
+    def ingest_email(payload: IngestPayload) -> Dict[str, Any]:
+        try:
+            mailbox, delivered_to = normalize_recipient(payload.recipient, cfg.allowed_domain)
+        except ValueError as exc:
+            store.record_ingest_event(
+                recipient=payload.recipient.strip(),
+                sender=payload.sender.strip(),
+                subject=payload.subject.strip(),
+                status="rejected",
+                detail=str(exc),
+            )
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        effective_text = payload.text_body if payload.text_body.strip() else html_to_text(payload.html_body)
+        otps = extract_otps(payload.subject, effective_text, payload.html_body)
+        links = extract_links(effective_text, payload.html_body)
+        msg_id = store.insert_message(
+            mailbox=mailbox,
+            delivered_to=delivered_to,
+            sender=payload.sender.strip(),
+            subject=payload.subject.strip(),
+            text_body=effective_text,
+            html_body=payload.html_body,
+            otps=otps,
+            links=links,
+        )
+        store.record_ingest_event(
+            recipient=delivered_to,
+            sender=payload.sender.strip(),
+            subject=payload.subject.strip(),
+            status="stored",
+            detail=f"mailbox={mailbox} id={msg_id}",
+        )
+        return {"status": "stored", "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
+
+    @app.get("/api/messages")
+    def list_agent_messages(
+        alias: Optional[str] = None,
+        q: Optional[str] = None,
+        limit: int = 20,
+        unread_only: bool = False,
+        since: Optional[float] = None,
+        sender: Optional[str] = None,
+        agent: Dict[str, Any] = Depends(require_agent),
+    ) -> Dict[str, Any]:
+        msgs = store.list_messages(
+            mailbox=agent["mailbox"],
+            alias=alias,
+            query=q,
+            limit=limit,
+            unread_only=unread_only,
+            since=since,
+            sender=sender,
+        )
+        return {"mailbox": agent["mailbox"], "count": len(msgs), "messages": msgs}
+
+    @app.get("/api/messages/latest")
+    def get_latest_message(
+        alias: Optional[str] = None,
+        q: Optional[str] = None,
+        unread_only: bool = False,
+        since: Optional[float] = None,
+        sender: Optional[str] = None,
+        agent: Dict[str, Any] = Depends(require_agent),
+    ) -> Dict[str, Any]:
+        msgs = store.list_messages(
+            mailbox=agent["mailbox"],
+            alias=alias,
+            query=q,
+            limit=1,
+            unread_only=unread_only,
+            since=since,
+            sender=sender,
+        )
+        if not msgs:
+            raise HTTPException(status_code=404, detail="No matching messages")
+        return {"mailbox": agent["mailbox"], "message": msgs[0]}
+
+    @app.get("/api/messages/{message_id}")
+    def get_agent_message(message_id: int, agent: Dict[str, Any] = Depends(require_agent)) -> Dict[str, Any]:
+        msg = store.get_message(message_id=message_id, mailbox=agent["mailbox"])
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found")
+        return {"mailbox": agent["mailbox"], "message": msg}
+
+    @app.post("/api/messages/{message_id}/consume")
+    def consume_agent_message(message_id: int, agent: Dict[str, Any] = Depends(require_agent)) -> Dict[str, Any]:
+        msg = store.consume_message(message_id=message_id, mailbox=agent["mailbox"])
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found")
+        return {"status": "consumed", "mailbox": agent["mailbox"], "message": msg}
+
+    @app.post("/api/admin/login")
+    def admin_login(payload: AdminLoginPayload, request: Request, response: Response) -> Dict[str, Any]:
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        attempts = login_failures[client_ip]
+        while attempts and now - attempts[0] > 60.0:
+            attempts.popleft()
+        if len(attempts) >= 5:
+            raise HTTPException(status_code=429, detail="Too many login attempts; try again in 1 minute")
+        if not secrets.compare_digest(payload.password, cfg.admin_password):
+            attempts.append(now)
+            raise HTTPException(status_code=401, detail="Invalid password")
+        attempts.clear()
+        cookie_val = sign_admin_cookie(cfg.session_secret)
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=cookie_val,
+            httponly=True,
+            secure=(cfg.app_env == "production"),
+            samesite="lax",
+            max_age=86400 * 7,
+        )
+        return {"authenticated": True}
+
+    @app.post("/api/admin/logout")
+    def admin_logout(response: Response) -> Dict[str, Any]:
+        response.delete_cookie(SESSION_COOKIE_NAME)
+        return {"authenticated": False}
+
+    @app.get("/api/admin/session", dependencies=[Depends(require_admin)])
+    def admin_session() -> Dict[str, Any]:
+        return {"authenticated": True}
+
+    @app.get("/api/admin/agents", dependencies=[Depends(require_admin)])
+    def admin_list_agents() -> Dict[str, Any]:
+        return {"agents": store.list_agents()}
+
+    @app.post("/api/admin/agents", dependencies=[Depends(require_admin)])
+    def admin_issue_agent(payload: AgentCreatePayload) -> Dict[str, Any]:
+        mailbox = payload.mailbox.strip().lower()
+        if not MAILBOX_RE.match(mailbox):
+            raise HTTPException(status_code=400, detail="Invalid mailbox name")
+        display_name = payload.display_name.strip() or mailbox
+        raw_token = generate_agent_token(mailbox)
+        record = store.upsert_agent(mailbox=mailbox, display_name=display_name, token_hash=hash_token(raw_token))
+        return {**record, "token": raw_token, "address": f"{mailbox}@{cfg.allowed_domain}"}
+
+    @app.delete("/api/admin/agents/{mailbox}", dependencies=[Depends(require_admin)])
+    def admin_revoke_agent(mailbox: str) -> Dict[str, Any]:
+        ok = store.revoke_agent(mailbox.strip().lower())
+        if not ok:
+            raise HTTPException(status_code=404, detail="Active agent not found")
+        return {"status": "revoked", "mailbox": mailbox.strip().lower()}
+
+    @app.get("/api/admin/messages", dependencies=[Depends(require_admin)])
+    def admin_list_messages(
+        mailbox: Optional[str] = None,
+        alias: Optional[str] = None,
+        q: Optional[str] = None,
+        limit: int = 30,
+        unread_only: bool = False,
+    ) -> Dict[str, Any]:
+        msgs = store.list_messages(
+            mailbox=mailbox, alias=alias, query=q, limit=limit, unread_only=unread_only
+        )
+        return {"count": len(msgs), "messages": msgs}
+
+    @app.post("/api/admin/messages/{message_id}/consume", dependencies=[Depends(require_admin)])
+    def admin_consume_message(message_id: int) -> Dict[str, Any]:
+        msg = store.consume_message(message_id=message_id)
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found")
+        return {"status": "consumed", "message": msg}
+
+    @app.delete("/api/admin/messages/{message_id}", dependencies=[Depends(require_admin)])
+    def admin_delete_message(message_id: int) -> Dict[str, Any]:
+        if not store.delete_message(message_id):
+            raise HTTPException(status_code=404, detail="Message not found")
+        return {"status": "deleted", "id": message_id}
+
+    @app.post("/api/admin/messages/purge", dependencies=[Depends(require_admin)])
+    def admin_purge_messages(payload: PurgePayload) -> Dict[str, Any]:
+        target_box = payload.mailbox.strip().lower() if payload.mailbox else None
+        deleted = store.purge_messages(older_than_days=payload.older_than_days, mailbox=target_box)
+        return {"status": "ok", "deleted": deleted}
+
+    @app.get("/api/admin/events", dependencies=[Depends(require_admin)])
+    def admin_list_events(limit: int = 30) -> Dict[str, Any]:
+        return {"events": store.list_ingest_events(limit=limit)}
+
+    return app
+
+
+def get_app() -> FastAPI:
+    return create_app()
+
+
+app = create_app() if os.getenv("INBOX_WEBHOOK_SECRET") else None

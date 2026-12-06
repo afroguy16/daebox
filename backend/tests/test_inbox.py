@@ -1,0 +1,200 @@
+"""Unit and API tests for Agent Inbox."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    settings = Settings(
+        app_env="test",
+        database_path=str(tmp_path / "test_inbox.sqlite3"),
+        webhook_secret="test-webhook-secret",
+        admin_password="test-admin-password-123",
+        session_secret="test-session-secret-0123456789abcdef",
+        allowed_domain="agent.example.com",
+    )
+    return TestClient(create_app(settings))
+
+
+def test_ingest_alias_otp_and_cross_agent_isolation(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    # 0. Unauthenticated / redirects to /login; /login and authenticated routes render focused views
+    unauth = client.get("/", follow_redirects=False)
+    assert unauth.status_code == 302
+    assert unauth.headers["location"] == "/login"
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert "@agent.example.com" in login_page.text
+    assert client.post("/api/admin/login", json={"password": "test-admin-password-123"}).status_code == 200
+    assert client.get("/").status_code == 200
+    assert client.get("/agents").status_code == 200
+    assert client.get("/audit").status_code == 200
+
+    # 1. Issue tokens for akpan and timi as admin
+    r1 = client.post(
+        "/api/admin/agents",
+        headers={"X-Admin-Token": "test-admin-password-123"},
+        json={"mailbox": "akpan", "display_name": "Akpan"},
+    )
+    assert r1.status_code == 200
+    akpan_token = r1.json()["token"]
+
+    r2 = client.post(
+        "/api/admin/agents",
+        headers={"X-Admin-Token": "test-admin-password-123"},
+        json={"mailbox": "timi", "display_name": "Timi"},
+    )
+    assert r2.status_code == 200
+    timi_token = r2.json()["token"]
+
+    # 2. Ingest an email to akpan+gh1@agent.example.com
+    ing = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "Akpan <akpan+gh1@agent.example.com>",
+            "sender": "noreply@github.com",
+            "subject": "Verify your email",
+            "text_body": "Your verification code is 482910. Click https://github.com/verify?t=abc.",
+            "html_body": "",
+        },
+    )
+    assert ing.status_code == 200
+    body = ing.json()
+    assert body["mailbox"] == "akpan"
+    assert body["delivered_to"] == "akpan+gh1@agent.example.com"
+    msg_id = body["id"]
+
+    # 3. Akpan can read latest message, OTP, and link
+    latest = client.get("/api/messages/latest", headers={"Authorization": f"Bearer {akpan_token}"})
+    assert latest.status_code == 200
+    msg = latest.json()["message"]
+    assert msg["otps"] == ["482910"]
+    assert msg["links"] == ["https://github.com/verify?t=abc"]
+
+    # 4. Timi cannot see Akpan's messages (even by direct ID)
+    timi_list = client.get("/api/messages", headers={"Authorization": f"Bearer {timi_token}"})
+    assert timi_list.status_code == 200
+    assert timi_list.json()["count"] == 0
+
+    timi_direct = client.get(f"/api/messages/{msg_id}", headers={"Authorization": f"Bearer {timi_token}"})
+    assert timi_direct.status_code == 404
+
+
+def test_rejects_bad_webhook_secret_bad_domain_and_revoked_token(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    bad_wh = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "wrong"},
+        json={"recipient": "akpan@agent.example.com", "sender": "a@b.com", "subject": "hi"},
+    )
+    assert bad_wh.status_code == 401
+
+    bad_dom = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={"recipient": "akpan@other.example", "sender": "a@b.com", "subject": "hi"},
+    )
+    assert bad_dom.status_code == 400
+
+    issued = client.post(
+        "/api/admin/agents",
+        headers={"X-Admin-Token": "test-admin-password-123"},
+        json={"mailbox": "titi"},
+    ).json()["token"]
+
+    rev = client.delete("/api/admin/agents/titi", headers={"X-Admin-Token": "test-admin-password-123"})
+    assert rev.status_code == 200
+
+    denied = client.get("/api/messages", headers={"Authorization": f"Bearer {issued}"})
+    assert denied.status_code == 401
+
+
+def test_html_fallback_consume_and_admin_audit(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+
+    akpan_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "akpan"}).json()["token"]
+    timi_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "timi"}).json()["token"]
+
+    # HTML-only email (empty text_body) should populate text_body fallback, OTP, and unescaped href link
+    ing = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "akpan@agent.example.com",
+            "sender": "auth@example.com",
+            "subject": "Confirm login",
+            "text_body": "",
+            "html_body": "<html><body><p>Code: <b>918273</b></p><a href='https://example.com/verify?a=1&amp;b=2'>Verify</a></body></html>",
+        },
+    )
+    assert ing.status_code == 200
+    msg_id = ing.json()["id"]
+
+    # Rejected event should appear in audit log too
+    bad = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={"recipient": "nobody@bad.example", "sender": "x@y.com", "subject": "nope"},
+    )
+    assert bad.status_code == 400
+
+    latest = client.get("/api/messages/latest?unread_only=true", headers={"Authorization": f"Bearer {akpan_tok}"})
+    assert latest.status_code == 200
+    msg = latest.json()["message"]
+    assert "918273" in msg["otps"]
+    assert "https://example.com/verify?a=1&b=2" in msg["links"]
+    assert "Code: 918273" in msg["text_body"]
+
+    # Timi cannot consume Akpan's message
+    assert client.post(f"/api/messages/{msg_id}/consume", headers={"Authorization": f"Bearer {timi_tok}"}).status_code == 404
+
+    # Akpan consumes message -> unread_only=true now returns 404
+    cons = client.post(f"/api/messages/{msg_id}/consume", headers={"Authorization": f"Bearer {akpan_tok}"})
+    assert cons.status_code == 200
+    assert cons.json()["message"]["consumed_at"] is not None
+    assert client.get("/api/messages/latest?unread_only=true", headers={"Authorization": f"Bearer {akpan_tok}"}).status_code == 404
+
+    # Admin audit events & delete
+    ev = client.get("/api/admin/events", headers=admin_hdr)
+    assert ev.status_code == 200
+    statuses = [e["status"] for e in ev.json()["events"]]
+    assert "stored" in statuses and "rejected" in statuses
+
+    assert client.delete(f"/api/admin/messages/{msg_id}", headers=admin_hdr).status_code == 200
+    assert client.get("/api/admin/messages", headers=admin_hdr).json()["count"] == 0
+
+
+def test_sender_filter_and_login_rate_limit(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+    akpan_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "akpan"}).json()["token"]
+
+    client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={"recipient": "akpan@agent.example.com", "sender": "noreply@github.com", "subject": "GH"},
+    )
+    client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={"recipient": "akpan@agent.example.com", "sender": "spam@evil.example", "subject": "Spam"},
+    )
+
+    gh = client.get("/api/messages/latest?sender=github.com", headers={"Authorization": f"Bearer {akpan_tok}"})
+    assert gh.status_code == 200
+    assert gh.json()["message"]["sender"] == "noreply@github.com"
+
+    for _ in range(5):
+        assert client.post("/api/admin/login", json={"password": "wrong"}).status_code == 401
+    assert client.post("/api/admin/login", json={"password": "wrong"}).status_code == 429
