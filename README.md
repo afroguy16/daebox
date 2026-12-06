@@ -2,6 +2,26 @@
 
 Self-hosted per-agent email inbox service and Cloudflare Email Worker. Receives inbound mail over an authenticated webhook, extracts OTP codes and HTTPS links, and gives each agent a scoped, read-only mailbox API alongside a minimal operator web UI. See [DEPLOY.md](DEPLOY.md) for deployment and configuration details.
 
+## CLI
+
+Install the zero-dependency `daebox` CLI:
+
+```sh
+uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+# or: pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+```
+
+Configure your endpoint and scoped mailbox token, then read or wait for messages:
+
+```sh
+export DAEBOX_URL=https://your-daebox-host
+export DAEBOX_TOKEN=agbox_...
+
+daebox list
+daebox latest --unread-only --consume
+daebox wait --from github.com --timeout 60 --consume
+```
+
 ## 1. Contributions
 
 1.1 This repository is offered as it is. There is no support and no promise of replies.
