@@ -4,7 +4,7 @@
     {
       "name": "list_inbox_messages",
       "description": "List recent emails in the calling agent's @agent.example.com inbox",
-      "entrypoint": "agent_inbox_tool.py",
+      "entrypoint": "daebox",
       "parameters": {
         "type": "object",
         "properties": {
@@ -18,7 +18,7 @@
     {
       "name": "get_latest_inbox_message",
       "description": "Fetch the newest email (including extracted OTPs and links) for the calling agent",
-      "entrypoint": "agent_inbox_tool.py",
+      "entrypoint": "daebox",
       "parameters": {
         "type": "object",
         "properties": {
@@ -32,7 +32,7 @@
     {
       "name": "wait_for_inbox_message",
       "description": "Poll until a matching verification email or OTP arrives for the calling agent",
-      "entrypoint": "agent_inbox_tool.py",
+      "entrypoint": "daebox",
       "parameters": {
         "type": "object",
         "properties": {
@@ -48,7 +48,7 @@
     {
       "name": "consume_inbox_message",
       "description": "Mark a specific message ID as consumed/read so it is not reused on retries",
-      "entrypoint": "agent_inbox_tool.py",
+      "entrypoint": "daebox",
       "parameters": {
         "type": "object",
         "properties": {

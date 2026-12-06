@@ -22,7 +22,7 @@ from .auth import (
 from .config import Settings
 from .db import InboxStore
 from .parser import MAILBOX_RE, extract_links, extract_otps, html_to_text, normalize_recipient
-from .ui import render_agents_html, render_audit_html, render_inbox_html, render_login_html
+from .web.ui import render_agents_html, render_audit_html, render_inbox_html, render_login_html
 
 
 class IngestPayload(BaseModel):

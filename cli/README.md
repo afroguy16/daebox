@@ -9,13 +9,13 @@ Zero-dependency Python CLI for reading and waiting on a scoped Daebox mailbox. D
 Install globally with `uv` or `pipx`:
 
 ```sh
-uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=cli
 ```
 
 Or with `pipx`:
 
 ```sh
-pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=cli
 ```
 
 Requires Python 3.10+. No third-party runtime dependencies are needed.
@@ -24,7 +24,7 @@ Requires Python 3.10+. No third-party runtime dependencies are needed.
 
 Paste this Skill URL into your agent prompt:
 
-`https://raw.githubusercontent.com/afroguy16/daebox/main/skills/daebox-cli/SKILL.md`
+`https://raw.githubusercontent.com/afroguy16/daebox/main/agents/skills/daebox-cli/SKILL.md`
 
 ## 2. Configuration
 

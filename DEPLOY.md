@@ -6,7 +6,7 @@
 
 | Service | Build context | Dockerfile | Internal port |
 | --- | --- | --- | ---: |
-| `agent-inbox` | `studio/apps/agent-inbox` | `Dockerfile` | `8000` |
+| `daebox` | `server` | `server/Dockerfile` | `8000` |
 
 Bind `0.0.0.0:8000` inside `sandbox_net` with no host port mappings.
 

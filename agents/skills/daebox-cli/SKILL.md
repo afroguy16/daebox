@@ -12,11 +12,11 @@ Follow these steps to install and use the `daebox` CLI on this machine.
 1. Check if `daebox` is already installed (`command -v daebox`).
 2. If not installed, install it with `uv` or `pipx` (prefer `uv` if available):
    ```sh
-   uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+   uv tool install git+https://github.com/afroguy16/daebox.git#subdirectory=cli
    ```
    Or with `pipx`:
    ```sh
-   pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=tools
+   pipx install git+https://github.com/afroguy16/daebox.git#subdirectory=cli
    ```
 3. Verify installation with `daebox --help`.
 

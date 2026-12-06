@@ -7,9 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATABASE_PATH=/data/agent_inbox.sqlite3
 
 WORKDIR /app
-COPY backend/pyproject.toml ./
+COPY pyproject.toml ./
 RUN pip install --no-cache-dir fastapi>=0.115.0 "uvicorn[standard]>=0.32.0"
-COPY backend/app ./app
+COPY app ./app
 
 RUN addgroup --system --gid 10001 inbox \
     && adduser --system --uid 10001 --ingroup inbox inbox \

@@ -7,11 +7,11 @@ on:
     branches: [main]
 
 jobs:
-  backend:
+  server:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: backend
+        working-directory: server
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -21,6 +21,19 @@ jobs:
         run: uv sync --frozen
       - name: Run tests
         run: uv run pytest -v
+
+  cli:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Run tests
+        run: uv run --with pytest pytest -v
 
   worker:
     runs-on: ubuntu-latest

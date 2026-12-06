@@ -1,8 +1,7 @@
-"""Unit tests for tools/agent_inbox_tool.py."""
+"""Unit tests for daebox CLI."""
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import sys
@@ -12,11 +11,8 @@ from typing import Any
 
 import pytest
 
-_TOOL_PATH = Path(__file__).resolve().parents[2] / "tools" / "agent_inbox_tool.py"
-_SPEC = importlib.util.spec_from_file_location("agent_inbox_tool", _TOOL_PATH)
-assert _SPEC and _SPEC.loader
-cli = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(cli)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from daebox_cli import main as cli
 
 
 class _FakeResponse:

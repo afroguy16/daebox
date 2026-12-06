@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-daebox = "agent_inbox_tool:main"
+daebox = "daebox_cli.main:main"
 
-[tool.setuptools]
-py-modules = ["agent_inbox_tool"]
+[tool.setuptools.packages.find]
+where = ["src"]
