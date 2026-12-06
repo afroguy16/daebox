@@ -34,8 +34,8 @@ class _FakeResponse:
 
 
 def test_load_token_from_env_file_or_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AGENT_INBOX_TOKEN", raising=False)
-    monkeypatch.delenv("AGENT_INBOX_TOKEN_FILE", raising=False)
+    for key in ("DAEBOX_TOKEN", "DAEBOX_TOKEN_FILE", "AGENT_INBOX_TOKEN", "AGENT_INBOX_TOKEN_FILE"):
+        monkeypatch.delenv(key, raising=False)
     with pytest.raises(RuntimeError):
         cli._load_token()
 
@@ -46,6 +46,9 @@ def test_load_token_from_env_file_or_missing(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setenv("AGENT_INBOX_TOKEN", "agbox_env_tok")
     assert cli._load_token() == "agbox_env_tok"
+
+    monkeypatch.setenv("DAEBOX_TOKEN", "agbox_daebox_tok")
+    assert cli._load_token() == "agbox_daebox_tok"
 
 
 def test_call_success_and_http_error(monkeypatch: pytest.MonkeyPatch) -> None:

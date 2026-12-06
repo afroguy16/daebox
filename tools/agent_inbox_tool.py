@@ -18,13 +18,15 @@ from pathlib import Path
 
 
 def _load_token() -> str:
-    env_tok = os.getenv("AGENT_INBOX_TOKEN", "").strip()
-    if env_tok:
-        return env_tok
-    tok_file = os.getenv("AGENT_INBOX_TOKEN_FILE", "").strip()
-    if tok_file:
-        return Path(tok_file).read_text(encoding="utf-8").strip()
-    raise RuntimeError("Set AGENT_INBOX_TOKEN or AGENT_INBOX_TOKEN_FILE")
+    for env_key in ("DAEBOX_TOKEN", "AGENT_INBOX_TOKEN"):
+        env_tok = os.getenv(env_key, "").strip()
+        if env_tok:
+            return env_tok
+    for file_key in ("DAEBOX_TOKEN_FILE", "AGENT_INBOX_TOKEN_FILE"):
+        tok_file = os.getenv(file_key, "").strip()
+        if tok_file:
+            return Path(tok_file).read_text(encoding="utf-8").strip()
+    raise RuntimeError("Set DAEBOX_TOKEN / DAEBOX_TOKEN_FILE (or AGENT_INBOX_TOKEN / AGENT_INBOX_TOKEN_FILE)")
 
 
 def _call(base_url: str, path: str, params: dict | None = None, method: str = "GET") -> dict:
@@ -71,9 +73,12 @@ def _wait_for_message(args: argparse.Namespace) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read scoped @agent.example.com inbox")
+    parser = argparse.ArgumentParser(prog="daebox", description="Read scoped Daebox mailbox")
     parser.add_argument("action", choices=["list", "latest", "wait", "consume"])
-    parser.add_argument("--url", default=os.getenv("AGENT_INBOX_URL", "https://inbox.example.com"))
+    parser.add_argument(
+        "--url",
+        default=os.getenv("DAEBOX_URL") or os.getenv("AGENT_INBOX_URL", "https://inbox.example.com"),
+    )
     parser.add_argument("--alias", default="")
     parser.add_argument("--from", dest="sender", default="", help="Filter by sender email or domain")
     parser.add_argument("--query", default="")
