@@ -257,7 +257,18 @@ def test_messages_expose_stored_spf_and_dkim_results_without_cross_mailbox_acces
     webhook_hdr = {"X-Webhook-Secret": "test-webhook-secret"}
 
     payloads = [
-        {"spf_result": "pass", "dkim_result": "pass"},
+        {
+            "spf_result": "pass",
+            "dkim_result": "pass",
+            "spf_results": [
+                {"result": "pass", "properties": {"smtp.helo": "mail.example.net"}},
+                {"result": "softfail", "properties": {"smtp.mailfrom": "sender@example.net"}},
+            ],
+            "dkim_results": [
+                {"result": "pass", "properties": {"header.d": "example.net", "header.s": "one"}},
+                {"result": "fail", "properties": {"header.d": "other.example.net", "header.s": "two"}},
+            ],
+        },
         {"spf_result": "fail", "dkim_result": "temperror"},
         {},
     ]
@@ -279,10 +290,14 @@ def test_messages_expose_stored_spf_and_dkim_results_without_cross_mailbox_acces
     messages = {message["subject"]: message for message in listed.json()["messages"]}
     assert messages["message 0"]["spf_result"] == "pass"
     assert messages["message 0"]["dkim_result"] == "pass"
+    assert messages["message 0"]["spf_results"] == payloads[0]["spf_results"]
+    assert messages["message 0"]["dkim_results"] == payloads[0]["dkim_results"]
     assert messages["message 1"]["spf_result"] == "fail"
     assert messages["message 1"]["dkim_result"] == "temperror"
     assert messages["message 2"]["spf_result"] == "unavailable"
     assert messages["message 2"]["dkim_result"] == "unavailable"
+    assert messages["message 2"]["spf_results"] == []
+    assert messages["message 2"]["dkim_results"] == []
 
     assert client.get("/api/messages", headers={"Authorization": f"Bearer {timi_tok}"}).json()["count"] == 0
 

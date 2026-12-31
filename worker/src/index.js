@@ -14,7 +14,12 @@ function parseCloudflareAuthResults(rawEmail) {
   }
 
   const first = unfolded.find((line) => /^authentication-results\s*:/i.test(line));
-  const unavailable = { spf_result: "unavailable", dkim_result: "unavailable" };
+  const unavailable = {
+    spf_result: "unavailable",
+    dkim_result: "unavailable",
+    spf_results: [],
+    dkim_results: [],
+  };
   if (!first) return unavailable;
 
   const value = first.slice(first.indexOf(":") + 1).trim();
@@ -24,10 +29,26 @@ function parseCloudflareAuthResults(rawEmail) {
   }
 
   const results = { ...unavailable };
-  for (const match of value.slice(separator + 1).matchAll(/(?:^|;)\s*(spf|dkim)\s*=\s*([a-z]+)\b/gi)) {
-    const key = match[1].toLowerCase() === "spf" ? "spf_result" : "dkim_result";
+  for (const clause of value.slice(separator + 1).split(";")) {
+    const match = clause.match(/^\s*(spf|dkim)\s*=\s*([a-z]+)\b([\s\S]*)$/i);
+    if (!match) continue;
+
+    const method = match[1].toLowerCase();
     const result = match[2].toLowerCase();
-    if (AUTH_RESULTS.has(result) && results[key] === "unavailable") results[key] = result;
+    if (!AUTH_RESULTS.has(result)) continue;
+
+    const properties = {};
+    for (const property of match[3].matchAll(/([A-Za-z0-9._-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s;]+)/g)) {
+      const rawValue = property[2];
+      properties[property[1].toLowerCase()] = rawValue.startsWith('"')
+        ? rawValue.slice(1, -1).replace(/\\(["\\])/g, "$1")
+        : rawValue;
+    }
+
+    const scalarKey = method === "spf" ? "spf_result" : "dkim_result";
+    const listKey = method === "spf" ? "spf_results" : "dkim_results";
+    results[listKey].push({ result, properties });
+    if (results[scalarKey] === "unavailable") results[scalarKey] = result;
   }
   return results;
 }
