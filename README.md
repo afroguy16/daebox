@@ -26,6 +26,17 @@ daebox latest --unread-only --consume
 daebox wait --from github.com --timeout 60 --consume
 ```
 
+## Message authentication results
+
+`GET /api/messages` returns `spf_result` and `dkim_result` as scalar convenience
+fields, plus `spf_results` and `dkim_results` arrays containing every recognized
+result from the first trusted `Authentication-Results` header issued by
+`mx.cloudflare.net`. Each array item has a `result` and a `properties` object
+that preserves associated identities such as `smtp.helo`, `smtp.mailfrom`,
+`header.d`, and `header.s`. Array order matches header order; the scalar field
+is the first recognized result for that method. If no trusted result exists,
+the scalar is `unavailable` and the corresponding array is empty.
+
 ## 1. Contributions
 
 1.1 This repository is offered as it is. There is no support and no promise of replies.

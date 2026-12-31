@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -28,6 +28,11 @@ from .parser import MAILBOX_RE, extract_links, extract_otps, html_to_text, norma
 from .web.ui import render_agents_html, render_audit_html, render_inbox_html, render_login_html
 
 
+class AuthResultRecord(BaseModel):
+    result: Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror"]
+    properties: Dict[str, str] = Field(default_factory=dict)
+
+
 class IngestPayload(BaseModel):
     recipient: str = Field(..., min_length=3, max_length=320)
     sender: str = Field(..., min_length=1, max_length=320)
@@ -35,6 +40,10 @@ class IngestPayload(BaseModel):
     text_body: str = Field(default="", max_length=500_000)
     html_body: str = Field(default="", max_length=1_000_000)
     message_id: str = Field(default="", max_length=512)
+    spf_result: Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unavailable"] = "unavailable"
+    dkim_result: Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unavailable"] = "unavailable"
+    spf_results: List[AuthResultRecord] = Field(default_factory=list)
+    dkim_results: List[AuthResultRecord] = Field(default_factory=list)
 
 
 class AgentCreatePayload(BaseModel):
@@ -185,6 +194,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             otps=otps,
             links=links,
             external_id=external_id,
+            spf_result=payload.spf_result,
+            dkim_result=payload.dkim_result,
+            spf_results=[result.model_dump() for result in payload.spf_results],
+            dkim_results=[result.model_dump() for result in payload.dkim_results],
         )
         status = "stored" if created else "duplicate"
         store.record_ingest_event(

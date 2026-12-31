@@ -54,7 +54,11 @@ class InboxStore:
                     links_json TEXT NOT NULL,
                     received_at REAL NOT NULL,
                     consumed_at REAL,
-                    external_id TEXT
+                    external_id TEXT,
+                    spf_result TEXT NOT NULL DEFAULT 'unavailable',
+                    dkim_result TEXT NOT NULL DEFAULT 'unavailable',
+                    spf_results_json TEXT NOT NULL DEFAULT '[]',
+                    dkim_results_json TEXT NOT NULL DEFAULT '[]'
                 )
                 """
             )
@@ -63,6 +67,14 @@ class InboxStore:
                 conn.execute("ALTER TABLE messages ADD COLUMN consumed_at REAL")
             if "external_id" not in cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN external_id TEXT")
+            if "spf_result" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN spf_result TEXT NOT NULL DEFAULT 'unavailable'")
+            if "dkim_result" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN dkim_result TEXT NOT NULL DEFAULT 'unavailable'")
+            if "spf_results_json" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN spf_results_json TEXT NOT NULL DEFAULT '[]'")
+            if "dkim_results_json" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN dkim_results_json TEXT NOT NULL DEFAULT '[]'")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_mailbox_time ON messages (mailbox, received_at DESC, id DESC)"
             )
@@ -145,6 +157,10 @@ class InboxStore:
         otps: List[str],
         links: List[str],
         external_id: Optional[str] = None,
+        spf_result: str = "unavailable",
+        dkim_result: str = "unavailable",
+        spf_results: Optional[List[Dict[str, Any]]] = None,
+        dkim_results: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[int, bool]:
         """Insert a message, returning ``(message_id, created)`` (idempotent on ``(mailbox, external_id)``)."""
         now = time.time()
@@ -160,9 +176,10 @@ class InboxStore:
                 cur = conn.execute(
                     """
                     INSERT INTO messages (
-                        mailbox, delivered_to, sender, subject, text_body, html_body, otps_json, links_json, received_at, external_id
+                        mailbox, delivered_to, sender, subject, text_body, html_body, otps_json, links_json, received_at, external_id,
+                        spf_result, dkim_result, spf_results_json, dkim_results_json
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         mailbox,
@@ -175,6 +192,10 @@ class InboxStore:
                         json.dumps(links),
                         now,
                         external_id,
+                        spf_result,
+                        dkim_result,
+                        json.dumps(spf_results or []),
+                        json.dumps(dkim_results or []),
                     ),
                 )
                 return int(cur.lastrowid), True
@@ -202,6 +223,10 @@ class InboxStore:
             "links": json.loads(row["links_json"]),
             "received_at": row["received_at"],
             "consumed_at": row["consumed_at"],
+            "spf_result": row["spf_result"],
+            "dkim_result": row["dkim_result"],
+            "spf_results": json.loads(row["spf_results_json"]),
+            "dkim_results": json.loads(row["dkim_results_json"]),
         }
 
     def list_messages(
