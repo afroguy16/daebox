@@ -1,10 +1,44 @@
 import PostalMime from "postal-mime";
 
+const AUTH_RESULTS = new Set(["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror"]);
+
+function parseCloudflareAuthResults(rawEmail) {
+  const headers = rawEmail.split(/\r?\n\r?\n/, 1)[0].split(/\r?\n/);
+  const unfolded = [];
+  for (const line of headers) {
+    if (/^[ \t]/.test(line) && unfolded.length) {
+      unfolded[unfolded.length - 1] += ` ${line.trim()}`;
+    } else {
+      unfolded.push(line);
+    }
+  }
+
+  const first = unfolded.find((line) => /^authentication-results\s*:/i.test(line));
+  const unavailable = { spf_result: "unavailable", dkim_result: "unavailable" };
+  if (!first) return unavailable;
+
+  const value = first.slice(first.indexOf(":") + 1).trim();
+  const separator = value.indexOf(";");
+  if (separator < 0 || value.slice(0, separator).trim().toLowerCase() !== "mx.cloudflare.net") {
+    return unavailable;
+  }
+
+  const results = { ...unavailable };
+  for (const match of value.slice(separator + 1).matchAll(/(?:^|;)\s*(spf|dkim)\s*=\s*([a-z]+)\b/gi)) {
+    const key = match[1].toLowerCase() === "spf" ? "spf_result" : "dkim_result";
+    const result = match[2].toLowerCase();
+    if (AUTH_RESULTS.has(result) && results[key] === "unavailable") results[key] = result;
+  }
+  return results;
+}
+
 export default {
   async email(message, env, ctx) {
     const rawBuffer = await new Response(message.raw).arrayBuffer();
     const parser = new PostalMime();
     const parsed = await parser.parse(rawBuffer);
+    const rawEmail = new TextDecoder().decode(rawBuffer);
+    const authResults = parseCloudflareAuthResults(rawEmail);
 
     const payload = {
       recipient: message.to || "",
@@ -13,6 +47,7 @@ export default {
       text_body: parsed.text || "",
       html_body: parsed.html || "",
       message_id: parsed.messageId || message.headers.get("message-id") || "",
+      ...authResults,
     };
 
     const resp = await fetch(env.INBOX_WEBHOOK_URL, {

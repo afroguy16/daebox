@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -35,6 +35,8 @@ class IngestPayload(BaseModel):
     text_body: str = Field(default="", max_length=500_000)
     html_body: str = Field(default="", max_length=1_000_000)
     message_id: str = Field(default="", max_length=512)
+    spf_result: Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unavailable"] = "unavailable"
+    dkim_result: Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unavailable"] = "unavailable"
 
 
 class AgentCreatePayload(BaseModel):
@@ -185,6 +187,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             otps=otps,
             links=links,
             external_id=external_id,
+            spf_result=payload.spf_result,
+            dkim_result=payload.dkim_result,
         )
         status = "stored" if created else "duplicate"
         store.record_ingest_event(

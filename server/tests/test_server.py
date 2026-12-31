@@ -248,6 +248,44 @@ def test_webhook_idempotency_proxy_rate_limit_secure_cookie_and_otp_filtering(tm
         assert r.status_code == 401
     assert client.post("/api/admin/login", headers={"X-Forwarded-For": "1.2.3.4"}, json={"password": "wrong"}).status_code == 429
 
+
+def test_messages_expose_stored_spf_and_dkim_results_without_cross_mailbox_access(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+    akpan_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "akpan"}).json()["token"]
+    timi_tok = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "timi"}).json()["token"]
+    webhook_hdr = {"X-Webhook-Secret": "test-webhook-secret"}
+
+    payloads = [
+        {"spf_result": "pass", "dkim_result": "pass"},
+        {"spf_result": "fail", "dkim_result": "temperror"},
+        {},
+    ]
+    for index, result_fields in enumerate(payloads):
+        response = client.post(
+            "/api/ingest",
+            headers=webhook_hdr,
+            json={
+                "recipient": "akpan@agent.example.com",
+                "sender": "sender@example.net",
+                "subject": f"message {index}",
+                **result_fields,
+            },
+        )
+        assert response.status_code == 200
+
+    listed = client.get("/api/messages", headers={"Authorization": f"Bearer {akpan_tok}"})
+    assert listed.status_code == 200
+    messages = {message["subject"]: message for message in listed.json()["messages"]}
+    assert messages["message 0"]["spf_result"] == "pass"
+    assert messages["message 0"]["dkim_result"] == "pass"
+    assert messages["message 1"]["spf_result"] == "fail"
+    assert messages["message 1"]["dkim_result"] == "temperror"
+    assert messages["message 2"]["spf_result"] == "unavailable"
+    assert messages["message 2"]["dkim_result"] == "unavailable"
+
+    assert client.get("/api/messages", headers={"Authorization": f"Bearer {timi_tok}"}).json()["count"] == 0
+
     ok = client.post(
         "/api/admin/login",
         headers={"X-Forwarded-For": "5.6.7.8", "X-Forwarded-Proto": "https"},
