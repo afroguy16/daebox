@@ -18,6 +18,8 @@ class Settings:
     allowed_domain: str
     provision_webhook_url: str = ""
     provision_webhook_secret: str = ""
+    event_webhook_url: str = ""
+    event_webhook_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -29,6 +31,8 @@ class Settings:
         allowed_domain = os.getenv("INBOX_ALLOWED_DOMAIN", "agent.example.com").strip().lower()
         provision_webhook_url = os.getenv("MAILBOX_PROVISION_WEBHOOK_URL", "").strip()
         provision_webhook_secret = os.getenv("MAILBOX_PROVISION_WEBHOOK_SECRET", "").strip()
+        event_webhook_url = os.getenv("EVENT_WEBHOOK_URL", "").strip()
+        event_webhook_secret = os.getenv("EVENT_WEBHOOK_SECRET", "").strip()
 
         if not webhook_secret or not admin_password or not session_secret:
             raise RuntimeError(
@@ -43,4 +47,6 @@ class Settings:
             allowed_domain=allowed_domain,
             provision_webhook_url=provision_webhook_url,
             provision_webhook_secret=provision_webhook_secret,
+            event_webhook_url=event_webhook_url,
+            event_webhook_secret=event_webhook_secret,
         )

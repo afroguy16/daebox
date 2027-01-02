@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -456,3 +459,165 @@ def test_mailbox_provision_webhook_create_revoke_and_failure(
     rev = client.delete("/api/admin/agents/yolk", headers=admin_hdr)
     assert rev.status_code == 200
     assert calls[-1]["body"] == {"action": "revoke", "mailbox": "yolk", "address": "yolk@agent.example.com"}
+
+
+def test_ingest_event_webhook_skips_when_unset(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    def fake_urlopen(req, timeout=5):
+        calls.append(req.full_url)
+        raise AssertionError("urlopen should not be called when EVENT_WEBHOOK_URL is unset")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    client = _make_client(tmp_path)
+    resp = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "alpha@agent.example.com",
+            "sender": "noreply@github.com",
+            "subject": "Security alert",
+            "text_body": "Inspect https://github.com/org/repo/pull/1",
+            "message_id": "<evt-skip-1@github.com>",
+            "spf_result": "pass",
+            "dkim_result": "pass",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "stored"
+    assert calls == []
+
+
+def test_ingest_event_webhook_fires_exact_payload_and_verifies_auth(tmp_path: Path, monkeypatch) -> None:
+    import io
+
+    calls = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    def fake_urlopen(req, timeout=5):
+        calls.append({
+            "url": req.full_url,
+            "secret": req.get_header("X-ovue-secret"),
+            "body": json.loads(req.data.decode("utf-8")),
+        })
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    settings = Settings(
+        app_env="test",
+        database_path=str(tmp_path / "event_inbox.sqlite3"),
+        webhook_secret="test-webhook-secret",
+        admin_password="test-admin-password-123",
+        session_secret="test-session-secret-0123456789abcdef",
+        allowed_domain="agent.example.com",
+        event_webhook_url="http://127.0.0.1:8787/events",
+        event_webhook_secret="ovue-secret-123",
+    )
+    client = TestClient(create_app(settings))
+
+    # Verified sender (both SPF and DKIM pass)
+    ok = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "alpha@agent.example.com",
+            "sender": "GitHub <noreply@github.com>",
+            "subject": "Review requested",
+            "text_body": "See https://github.com/org/repo/pull/42",
+            "message_id": "<evt-ok-1@github.com>",
+            "spf_result": "pass",
+            "dkim_result": "pass",
+        },
+    )
+    assert ok.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]["url"] == "http://127.0.0.1:8787/events"
+    assert calls[0]["secret"] == "ovue-secret-123"
+    body = calls[0]["body"]
+    assert set(body.keys()) == {
+        "source",
+        "provider",
+        "event_type",
+        "sender_domain",
+        "sender_verified",
+        "subject",
+        "resource_urls",
+        "occurred_at",
+    }
+    assert body["source"] == "daebox"
+    assert body["provider"] == "github"
+    assert body["event_type"] == "email.received"
+    assert body["sender_domain"] == "github.com"
+    assert body["sender_verified"] is True
+    assert body["subject"] == "Review requested"
+    assert body["resource_urls"] == ["https://github.com/org/repo/pull/42"]
+    assert body["occurred_at"].endswith("Z")
+
+    # Unverified sender (SPF/DKIM fail) -> sender_verified must be False
+    unverified = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "alpha@agent.example.com",
+            "sender": "spoof@example.org",
+            "subject": "Unverified",
+            "text_body": "No auth",
+            "message_id": "<evt-unverified-1@example.org>",
+            "spf_result": "fail",
+            "dkim_result": "pass",
+        },
+    )
+    assert unverified.status_code == 200
+    assert len(calls) == 2
+    assert calls[1]["body"]["sender_verified"] is False
+    assert calls[1]["body"]["provider"] == "email"
+    assert calls[1]["body"]["sender_domain"] == "example.org"
+
+
+def test_ingest_event_webhook_failure_does_not_drop_persisted_email(tmp_path: Path, monkeypatch) -> None:
+    def fake_urlopen(req, timeout=5):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    settings = Settings(
+        app_env="test",
+        database_path=str(tmp_path / "fail_event_inbox.sqlite3"),
+        webhook_secret="test-webhook-secret",
+        admin_password="test-admin-password-123",
+        session_secret="test-session-secret-0123456789abcdef",
+        allowed_domain="agent.example.com",
+        event_webhook_url="http://127.0.0.1:8787/events",
+        event_webhook_secret="ovue-secret-123",
+    )
+    client = TestClient(create_app(settings))
+    admin_hdr = {"X-Admin-Token": "test-admin-password-123"}
+
+    agent_resp = client.post("/api/admin/agents", headers=admin_hdr, json={"mailbox": "alpha"})
+    assert agent_resp.status_code == 200
+    token = agent_resp.json()["token"]
+
+    ingest_resp = client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "alpha@agent.example.com",
+            "sender": "alerts@example.com",
+            "subject": "Downstream down",
+            "text_body": "Must still persist",
+            "message_id": "<evt-fail-1@example.com>",
+        },
+    )
+    assert ingest_resp.status_code == 200
+    assert ingest_resp.json()["status"] == "stored"
+
+    inbox_resp = client.get("/api/messages", headers={"Authorization": f"Bearer {token}"})
+    assert inbox_resp.status_code == 200
+    messages = inbox_resp.json()["messages"]
+    assert len(messages) == 1
+    assert messages[0]["subject"] == "Downstream down"
