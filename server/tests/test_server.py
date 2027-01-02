@@ -526,7 +526,7 @@ def test_ingest_event_webhook_fires_exact_payload_and_verifies_auth(tmp_path: Pa
         "/api/ingest",
         headers={"X-Webhook-Secret": "test-webhook-secret"},
         json={
-            "recipient": "alpha@agent.example.com",
+            "recipient": "Alpha@Agent.Example.Com",
             "sender": "GitHub <noreply@github.com>",
             "subject": "Review requested",
             "text_body": "See https://github.com/org/repo/pull/42",
@@ -544,6 +544,7 @@ def test_ingest_event_webhook_fires_exact_payload_and_verifies_auth(tmp_path: Pa
         "source",
         "provider",
         "event_type",
+        "recipient",
         "sender_domain",
         "sender_verified",
         "subject",
@@ -553,6 +554,7 @@ def test_ingest_event_webhook_fires_exact_payload_and_verifies_auth(tmp_path: Pa
     assert body["source"] == "daebox"
     assert body["provider"] == "github"
     assert body["event_type"] == "email.received"
+    assert body["recipient"] == "alpha@agent.example.com"
     assert body["sender_domain"] == "github.com"
     assert body["sender_verified"] is True
     assert body["subject"] == "Review requested"
@@ -577,6 +579,7 @@ def test_ingest_event_webhook_fires_exact_payload_and_verifies_auth(tmp_path: Pa
     assert len(calls) == 2
     assert calls[1]["body"]["sender_verified"] is False
     assert calls[1]["body"]["provider"] == "email"
+    assert calls[1]["body"]["recipient"] == "alpha@agent.example.com"
     assert calls[1]["body"]["sender_domain"] == "example.org"
 
 
