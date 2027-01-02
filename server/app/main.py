@@ -43,7 +43,9 @@ def _infer_provider(sender_domain: str) -> str:
     return "email"
 
 
-def _build_ingest_event(payload: IngestPayload, links: List[str]) -> Dict[str, Any]:
+def _build_ingest_event(
+    payload: IngestPayload, links: List[str], recipient: str
+) -> Dict[str, Any]:
     _, parsed_addr = parseaddr(payload.sender)
     raw_addr = parsed_addr or payload.sender
     domain = raw_addr.rsplit("@", 1)[-1].strip().lower().rstrip(".") if "@" in raw_addr else ""
@@ -54,6 +56,7 @@ def _build_ingest_event(payload: IngestPayload, links: List[str]) -> Dict[str, A
         "source": "daebox",
         "provider": _infer_provider(sender_domain),
         "event_type": "email.received",
+        "recipient": recipient.strip().lower(),
         "sender_domain": sender_domain,
         "sender_verified": sender_verified,
         "subject": payload.subject.strip()[:4096],
@@ -261,7 +264,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             detail=f"mailbox={mailbox} id={msg_id}",
         )
         if created:
-            _push_event_webhook(cfg, _build_ingest_event(payload, links))
+            _push_event_webhook(cfg, _build_ingest_event(payload, links, delivered_to))
         return {"status": status, "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
 
     @app.get("/api/messages")
