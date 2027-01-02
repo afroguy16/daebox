@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import time
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
+from datetime import datetime, timezone
+from email.utils import parseaddr
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -26,6 +29,56 @@ from .config import Settings
 from .db import InboxStore
 from .parser import MAILBOX_RE, extract_links, extract_otps, html_to_text, normalize_recipient
 from .web.ui import render_agents_html, render_audit_html, render_inbox_html, render_login_html
+
+logger = logging.getLogger(__name__)
+
+
+def _infer_provider(sender_domain: str) -> str:
+    if sender_domain == "github.com" or sender_domain.endswith(".github.com"):
+        return "github"
+    if sender_domain == "google.com" or sender_domain.endswith(".google.com"):
+        return "google"
+    if sender_domain in {"x.com", "twitter.com"} or sender_domain.endswith((".x.com", ".twitter.com")):
+        return "x"
+    return "email"
+
+
+def _build_ingest_event(payload: IngestPayload, links: List[str]) -> Dict[str, Any]:
+    _, parsed_addr = parseaddr(payload.sender)
+    raw_addr = parsed_addr or payload.sender
+    domain = raw_addr.rsplit("@", 1)[-1].strip().lower().rstrip(".") if "@" in raw_addr else ""
+    sender_domain = domain if domain else "unknown.invalid"
+    sender_verified = payload.spf_result == "pass" and payload.dkim_result == "pass"
+    resource_urls = [u for u in links if isinstance(u, str) and u.strip() and len(u) <= 2048][:50]
+    return {
+        "source": "daebox",
+        "provider": _infer_provider(sender_domain),
+        "event_type": "email.received",
+        "sender_domain": sender_domain,
+        "sender_verified": sender_verified,
+        "subject": payload.subject.strip()[:4096],
+        "resource_urls": resource_urls,
+        "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _push_event_webhook(cfg: Settings, event: Dict[str, Any]) -> None:
+    if not cfg.event_webhook_url:
+        return
+    headers = {"Content-Type": "application/json"}
+    if cfg.event_webhook_secret:
+        headers["X-Ovue-Secret"] = cfg.event_webhook_secret
+    req = urllib.request.Request(
+        cfg.event_webhook_url,
+        data=json.dumps(event).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5):
+            return
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        logger.warning("Event webhook delivery failed: %s", exc)
 
 
 class AuthResultRecord(BaseModel):
@@ -207,6 +260,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             status=status,
             detail=f"mailbox={mailbox} id={msg_id}",
         )
+        if created:
+            _push_event_webhook(cfg, _build_ingest_event(payload, links))
         return {"status": status, "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
 
     @app.get("/api/messages")
