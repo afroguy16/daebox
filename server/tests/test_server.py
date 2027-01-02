@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -11,10 +12,12 @@ from fastapi.testclient import TestClient
 
 from app.auth import SESSION_COOKIE_NAME, sign_admin_cookie
 from app.config import Settings
-from app.main import create_app
+from app.main import IngestPayload, _event_envelope, create_app
 
 
-def _make_client(tmp_path: Path) -> TestClient:
+def _make_client(
+    tmp_path: Path, *, event_webhook_url: str = "", event_webhook_secret: str = ""
+) -> TestClient:
     settings = Settings(
         app_env="test",
         database_path=str(tmp_path / "test_inbox.sqlite3"),
@@ -22,8 +25,121 @@ def _make_client(tmp_path: Path) -> TestClient:
         admin_password="test-admin-password-123",
         session_secret="test-session-secret-0123456789abcdef",
         allowed_domain="agent.example.com",
+        event_webhook_url=event_webhook_url,
+        event_webhook_secret=event_webhook_secret,
     )
     return TestClient(create_app(settings))
+
+
+def _ingest(client: TestClient, *, message_id: str = "event-1"):
+    return client.post(
+        "/api/ingest",
+        headers={"X-Webhook-Secret": "test-webhook-secret"},
+        json={
+            "recipient": "agent@agent.example.com",
+            "sender": "Build Bot <alerts@atlassian.net>",
+            "subject": "Jira issue assigned",
+            "text_body": "Open https://example.atlassian.net/browse/ABC-123.",
+            "message_id": message_id,
+            "spf_result": "pass",
+            "dkim_result": "pass",
+            "spf_results": [{"result": "pass", "properties": {"domain": "atlassian.net"}}],
+            "dkim_results": [{"result": "pass", "properties": {"domain": "atlassian.net"}}],
+        },
+    )
+
+
+def test_ingest_event_webhook_unset_skips_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_call(*args, **kwargs):
+        raise AssertionError("webhook should be skipped when EVENT_WEBHOOK_URL is unset")
+
+    monkeypatch.setattr("app.main.urllib.request.urlopen", unexpected_call)
+    client = _make_client(tmp_path)
+    response = _ingest(client)
+    assert response.status_code == 200
+    assert response.json()["status"] == "stored"
+    messages = client.get(
+        "/api/admin/messages", headers={"X-Admin-Token": "test-admin-password-123"}
+    )
+    assert messages.status_code == 200
+    assert messages.json()["count"] == 1
+
+
+def test_ingest_event_webhook_posts_exact_ovue_envelope_and_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = {}
+
+    class Response:
+        status = 202
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr("app.main.urllib.request.urlopen", fake_urlopen)
+    client = _make_client(
+        tmp_path, event_webhook_url="https://events.example.test/events", event_webhook_secret="ovue-test-secret"
+    )
+    response = _ingest(client)
+
+    assert response.status_code == 200
+    request = captured["request"]
+    envelope = json.loads(request.data)
+    assert set(envelope) == {
+        "source", "provider", "event_type", "sender_domain", "sender_verified",
+        "subject", "resource_urls", "occurred_at",
+    }
+    assert envelope == {
+        "source": "email",
+        "provider": "atlassian",
+        "event_type": "jira_mention_or_assign",
+        "sender_domain": "atlassian.net",
+        "sender_verified": True,
+        "subject": "Jira issue assigned",
+        "resource_urls": ["https://example.atlassian.net/browse/ABC-123"],
+        "occurred_at": envelope["occurred_at"],
+    }
+    assert request.get_header("X-ovue-secret") == "ovue-test-secret"
+    assert request.get_method() == "POST"
+    assert captured["timeout"] == 5
+
+
+def test_ingest_event_webhook_failure_keeps_message_persisted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failed_delivery(*_args, **_kwargs):
+        raise OSError("downstream unavailable")
+
+    monkeypatch.setattr("app.main.urllib.request.urlopen", failed_delivery)
+    client = _make_client(tmp_path, event_webhook_url="https://events.example.test/events")
+    response = _ingest(client)
+    assert response.status_code == 200
+    assert response.json()["status"] == "stored"
+    messages = client.get(
+        "/api/admin/messages", headers={"X-Admin-Token": "test-admin-password-123"}
+    )
+    assert messages.status_code == 200
+    assert messages.json()["count"] == 1
+
+
+def test_ingest_event_sender_verification_fails_closed() -> None:
+    payload = IngestPayload(
+        recipient="agent@agent.example.com",
+        sender="alerts@example.test",
+        spf_result="pass",
+        dkim_result="pass",
+        spf_results=[{"result": "pass"}],
+        dkim_results=[{"result": "fail"}],
+    )
+    envelope = _event_envelope(payload, [], 1_767_326_400)
+    assert envelope is not None
+    assert envelope["sender_verified"] is False
 
 
 def test_ingest_alias_otp_and_cross_agent_isolation(tmp_path: Path) -> None:

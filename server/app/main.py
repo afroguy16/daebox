@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import time
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
+from datetime import datetime, timezone
+from email.utils import parseaddr
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -62,6 +65,74 @@ class PurgePayload(BaseModel):
 
 _MAX_TRACKED_LOGIN_IPS = 1024
 _LOGIN_WINDOW_SECONDS = 60.0
+_LOGGER = logging.getLogger(__name__)
+
+
+def _event_envelope(payload: IngestPayload, links: List[str], received_at: float) -> Optional[Dict[str, Any]]:
+    """Normalize an ingested email to Ovue's exact eight-field event contract."""
+    _, sender = parseaddr(payload.sender)
+    sender = sender.strip().lower()
+    if "@" not in sender:
+        return None
+    sender_domain = sender.rsplit("@", 1)[1].strip()
+    if not sender_domain:
+        return None
+
+    subject = payload.subject.strip()[:4096]
+    resource_urls = links[:50]
+    domain = sender_domain.lower()
+    subject_lower = subject.lower()
+    if domain == "atlassian.net" or domain.endswith(".atlassian.net") or domain in {
+        "atlassian.com", "mailer.atlassian.com"
+    }:
+        if any("/wiki/" in url for url in resource_urls) or "confluence" in subject_lower:
+            provider, event_type = "atlassian", "confluence_mention"
+        elif any("/browse/" in url for url in resource_urls) or "jira" in subject_lower:
+            provider, event_type = "atlassian", "jira_mention_or_assign"
+        else:
+            provider, event_type = "atlassian", "atlassian_notification"
+    else:
+        provider, event_type = domain or "email", "email_received"
+
+    # SPF and DKIM must both pass, and every reported identity/signature must pass.
+    sender_verified = (
+        payload.spf_result == "pass"
+        and payload.dkim_result == "pass"
+        and all(item.result == "pass" for item in payload.spf_results)
+        and all(item.result == "pass" for item in payload.dkim_results)
+    )
+    occurred_at = datetime.fromtimestamp(received_at, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return {
+        "source": "email",
+        "provider": provider,
+        "event_type": event_type,
+        "sender_domain": domain,
+        "sender_verified": sender_verified,
+        "subject": subject,
+        "resource_urls": resource_urls,
+        "occurred_at": occurred_at,
+    }
+
+
+def _post_event_webhook(url: str, secret: str, envelope: Dict[str, Any]) -> None:
+    """Best-effort event delivery; persistence does not depend on downstream availability."""
+    try:
+        headers = {"Content-Type": "application/json", "User-Agent": "Daebox/0.1"}
+        if secret:
+            headers["X-Ovue-Secret"] = secret
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(envelope).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            if not 200 <= response.status < 300:
+                _LOGGER.warning("Ovue event webhook returned HTTP %s", response.status)
+    except urllib.error.HTTPError as exc:
+        _LOGGER.warning("Ovue event webhook returned HTTP %s", exc.code)
+    except Exception as exc:
+        _LOGGER.warning("Ovue event webhook delivery failed (%s)", type(exc).__name__)
 
 
 def _client_ip(request: Request) -> str:
@@ -167,7 +238,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return HTMLResponse(render_audit_html(cfg.allowed_domain))
 
     @app.post("/api/ingest", dependencies=[Depends(require_webhook)])
-    def ingest_email(payload: IngestPayload) -> Dict[str, Any]:
+    def ingest_email(payload: IngestPayload, background_tasks: BackgroundTasks) -> Dict[str, Any]:
         try:
             mailbox, delivered_to = normalize_recipient(payload.recipient, cfg.allowed_domain)
         except ValueError as exc:
@@ -207,6 +278,19 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             status=status,
             detail=f"mailbox={mailbox} id={msg_id}",
         )
+        if created and cfg.event_webhook_url:
+            message = store.get_message(msg_id, mailbox)
+            if message:
+                envelope = _event_envelope(payload, message["links"], float(message["received_at"]))
+                if envelope is None:
+                    _LOGGER.warning("Skipping Ovue event webhook because sender address has no domain")
+                else:
+                    background_tasks.add_task(
+                        _post_event_webhook,
+                        cfg.event_webhook_url,
+                        cfg.event_webhook_secret,
+                        envelope,
+                    )
         return {"status": status, "id": msg_id, "mailbox": mailbox, "delivered_to": delivered_to}
 
     @app.get("/api/messages")
